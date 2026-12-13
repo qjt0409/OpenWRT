@@ -583,8 +583,8 @@ predownload_geodata() {
 # 不能装 ipk 格式（v2 package format error），首启安装永远失败，改现方案。
 # 镜像内带包内默认配置（端口 10086）；保留配置升级时用户配置在首启前
 # 还原覆盖，不受影响。应用不登记进 apk 包数据库，iStore 元数据 json 仍在。
-# 与 predownload_geodata 不同，本功能彻底失败时只跳过、不终止构建——
-# 可选应用不该拖垮整轮固件。
+# 烤入失败直接终止构建（2026-12-13 教训：原「失败跳过」让一轮构建
+# 静默缺了两个应用、刷机才发现；宁可构建失败等看门狗重跑）。
 bake_istorepanel() {
 	local stage="./.bake-stage-istorepanel" dl="./dl"
 	local meta_base="https://istore.istoreos.com/repo/all/meta"
@@ -595,11 +595,20 @@ bake_istorepanel() {
 	mkdir -p "$stage"
 	for feed in meta luci; do
 		[ "$feed" = "meta" ] && base="$meta_base" || base="$luci_base"
-		if ! curl -fsSL --connect-timeout 20 --max-time 120 \
-			-o "$dl/.istorepanel-$feed.gz" "$base/Packages.gz"; then
-			echo ">> 1Panel 烤入跳过（$feed 索引下载失败）"
+		got=""
+		for attempt in 1 2 3; do
+			if curl -fsSL --connect-timeout 20 --max-time 120 \
+				-o "$dl/.istorepanel-$feed.gz" "$base/Packages.gz"; then
+				got=1
+				break
+			fi
+			echo ">> 1Panel feed 索引下载失败（第 ${attempt} 次）: $feed"
+			sleep 10
+		done
+		if [ -z "$got" ]; then
+			echo ">> 1Panel 烤入失败（$feed 索引三次均下载失败），终止构建"
 			rm -rf "$stage"
-			return 0
+			return 1
 		fi
 	done
 	for feed in "meta app-meta-istorepanel" "meta docker-deps" \
@@ -613,9 +622,9 @@ bake_istorepanel() {
 		fname="${fh%% *}"
 		fhash="${fh##* }"
 		if [ -z "$fname" ] || [ -z "$fhash" ] || [ "$fname" = "$fhash" ]; then
-			echo ">> 1Panel 烤入跳过（索引中找不到 $pkg）"
+			echo ">> 1Panel 烤入失败（索引中找不到 $pkg），终止构建"
 			rm -rf "$stage"
-			return 0
+			return 1
 		fi
 		got=""
 		for attempt in 1 2 3; do
@@ -633,9 +642,9 @@ bake_istorepanel() {
 		done
 		rm -f "$dl/$fname" "$dl/.istorepanel-data.tar.gz"
 		if [ -z "$got" ]; then
-			echo ">> 1Panel 烤入跳过（$pkg 三次均失败）"
+			echo ">> 1Panel 烤入失败（$pkg 三次均失败），终止构建"
 			rm -rf "$stage"
-			return 0
+			return 1
 		fi
 		echo ">> 已烤入 1Panel: $fname"
 	done
@@ -655,7 +664,7 @@ bake_istorepanel() {
 # 换 apk 后首启 opkg 安装方案已失效，见 bake_istorepanel 注释）；另补
 # /etc/rc.d/S20ap_modem 链接（原 opkg postinst 的 enable 动作，init 脚本
 # START=20）。镜像内带包内默认配置（enabled '0'）；保留配置升级时用户
-# 配置还原覆盖。失败只跳过，不终止构建。
+# 配置还原覆盖。烤入失败终止构建，同 bake_istorepanel。
 bake_apmodem() {
 	local stage="./.bake-stage-apmodem" dl="./dl"
 	local meta_base="https://istore.istoreos.com/repo/all/meta"
@@ -666,11 +675,20 @@ bake_apmodem() {
 	mkdir -p "$stage"
 	for feed in meta luci; do
 		[ "$feed" = "meta" ] && base="$meta_base" || base="$luci_base"
-		if ! curl -fsSL --connect-timeout 20 --max-time 120 \
-			-o "$dl/.apmodem-$feed.gz" "$base/Packages.gz"; then
-			echo ">> AP/光猫烤入跳过（$feed 索引下载失败）"
+		got=""
+		for attempt in 1 2 3; do
+			if curl -fsSL --connect-timeout 20 --max-time 120 \
+				-o "$dl/.apmodem-$feed.gz" "$base/Packages.gz"; then
+				got=1
+				break
+			fi
+			echo ">> AP/光猫 feed 索引下载失败（第 ${attempt} 次）: $feed"
+			sleep 10
+		done
+		if [ -z "$got" ]; then
+			echo ">> AP/光猫 烤入失败（$feed 索引三次均下载失败），终止构建"
 			rm -rf "$stage"
-			return 0
+			return 1
 		fi
 	done
 	for feed in "meta app-meta-ap-modem" "meta luci-js-deps" \
@@ -684,9 +702,9 @@ bake_apmodem() {
 		fname="${fh%% *}"
 		fhash="${fh##* }"
 		if [ -z "$fname" ] || [ -z "$fhash" ] || [ "$fname" = "$fhash" ]; then
-			echo ">> AP/光猫烤入跳过（索引中找不到 $pkg）"
+			echo ">> AP/光猫烤入失败（索引中找不到 $pkg），终止构建"
 			rm -rf "$stage"
-			return 0
+			return 1
 		fi
 		got=""
 		for attempt in 1 2 3; do
@@ -704,9 +722,9 @@ bake_apmodem() {
 		done
 		rm -f "$dl/$fname" "$dl/.apmodem-data.tar.gz"
 		if [ -z "$got" ]; then
-			echo ">> AP/光猫烤入跳过（$pkg 三次均失败）"
+			echo ">> AP/光猫烤入失败（$pkg 三次均失败），终止构建"
 			rm -rf "$stage"
-			return 0
+			return 1
 		fi
 		echo ">> 已烤入 AP/光猫: $fname"
 	done
