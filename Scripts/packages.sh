@@ -576,25 +576,29 @@ predownload_geodata() {
 # 依赖除 zoneinfo-asia（Config/X86.txt 已编入固件）外都已在固件内。它原本
 # 只能经 iStore 在线安装，刷机不保留、每次升级固件都要重装（2026-11-07
 # 用户要求免重装）。故构建时按 iStore 官方 feed 索引下载 ipk 并校验
-# sha256，放进构建目录 files/ overlay（固件内 /usr/share/istorepanel-offline），
-# 首启由 Files/etc/uci-defaults/99-install-istorepanel 本地 opkg 安装，
-# 全程不依赖在线 opkg 源（2026-11-03 曾被腾讯系统源故障卡住装不上）。
-# 与 predownload_geodata 不同，本功能彻底失败时只跳过并清掉残包（首启
-# 脚本见目录不存在即无操作），不终止构建——可选应用不该拖垮整轮固件。
+# sha256，把 data.tar.gz 直接解进构建目录 files/ overlay，应用文件随固件
+# 一体发布、开机即在，全程不依赖在线源（2026-11-03 曾被腾讯系统源故障
+# 卡住装不上）。原方案是 ipk 放 /usr/share/istorepanel-offline、首启
+# uci-defaults 本地 opkg 安装；2026-12 lede 主线包管理器换成 apk 且 apk
+# 不能装 ipk 格式（v2 package format error），首启安装永远失败，改现方案。
+# 镜像内带包内默认配置（端口 10086）；保留配置升级时用户配置在首启前
+# 还原覆盖，不受影响。应用不登记进 apk 包数据库，iStore 元数据 json 仍在。
+# 与 predownload_geodata 不同，本功能彻底失败时只跳过、不终止构建——
+# 可选应用不该拖垮整轮固件。
 bake_istorepanel() {
-	local out="files/usr/share/istorepanel-offline" dl="./dl"
+	local stage="./.bake-stage-istorepanel" dl="./dl"
 	local meta_base="https://istore.istoreos.com/repo/all/meta"
 	local luci_base="https://istore.istoreos.com/repo/all/nas_luci"
 	local feed="" pkg="" base="" idx="" fh="" fname="" fhash="" got="" attempt=""
 	mkdir -p "$dl"
-	rm -rf "$out"
-	mkdir -p "$out"
+	rm -rf "$stage"
+	mkdir -p "$stage"
 	for feed in meta luci; do
 		[ "$feed" = "meta" ] && base="$meta_base" || base="$luci_base"
 		if ! curl -fsSL --connect-timeout 20 --max-time 120 \
 			-o "$dl/.istorepanel-$feed.gz" "$base/Packages.gz"; then
 			echo ">> 1Panel 烤入跳过（$feed 索引下载失败）"
-			rm -rf "$out"
+			rm -rf "$stage"
 			return 0
 		fi
 	done
@@ -604,33 +608,40 @@ bake_istorepanel() {
 		feed="${feed%% *}"
 		[ "$feed" = "meta" ] && base="$meta_base" || base="$luci_base"
 		idx="$dl/.istorepanel-$feed.gz"
-		fh=$(zcat "$idx" | awk -v p="$pkg" 'BEGIN{RS="";FS="\n"} $1=="Package: " p {f="";h="";for(i=2;i<=NF;i++){if($i~/^Filename: /){sub(/^Filename: /,"",$i);f=$i}if($i~/^SHA256sum: /){sub(/^SHA256sum: /,"",$i);h=$i}}print f" "h}' | head -1)
+		fh=$(zcat "$idx" | awk -v p="$pkg" 'BEGIN{RS="";FS="
+"} $1=="Package: " p {f="";h="";for(i=2;i<=NF;i++){if($i~/^Filename: /){sub(/^Filename: /,"",$i);f=$i}if($i~/^SHA256sum: /){sub(/^SHA256sum: /,"",$i);h=$i}}print f" "h}' | head -1)
 		fname="${fh%% *}"
 		fhash="${fh##* }"
 		if [ -z "$fname" ] || [ -z "$fhash" ] || [ "$fname" = "$fhash" ]; then
 			echo ">> 1Panel 烤入跳过（索引中找不到 $pkg）"
-			rm -rf "$out"
+			rm -rf "$stage"
 			return 0
 		fi
 		got=""
 		for attempt in 1 2 3; do
-			rm -f "$out/$fname"
+			rm -f "$dl/$fname" "$dl/.istorepanel-data.tar.gz"
 			if curl -fsSL --connect-timeout 20 --max-time 120 \
-				-o "$out/$fname" "$base/$fname" \
-				&& [ "$(sha256sum "$out/$fname" 2>/dev/null | cut -d' ' -f1)" = "$fhash" ]; then
+				-o "$dl/$fname" "$base/$fname" \
+				&& [ "$(sha256sum "$dl/$fname" 2>/dev/null | cut -d' ' -f1)" = "$fhash" ] \
+				&& tar -xzOf "$dl/$fname" ./data.tar.gz > "$dl/.istorepanel-data.tar.gz" \
+				&& tar -xzpf "$dl/.istorepanel-data.tar.gz" -C "$stage"; then
 				got=1
 				break
 			fi
-			echo ">> 1Panel ipk 下载/校验失败（第 ${attempt} 次）: $pkg"
+			echo ">> 1Panel ipk 下载/校验/解包失败（第 ${attempt} 次）: $pkg"
 			sleep 5
 		done
+		rm -f "$dl/$fname" "$dl/.istorepanel-data.tar.gz"
 		if [ -z "$got" ]; then
 			echo ">> 1Panel 烤入跳过（$pkg 三次均失败）"
-			rm -rf "$out"
+			rm -rf "$stage"
 			return 0
 		fi
-		echo ">> 已烤入 1Panel 离线包: $fname"
+		echo ">> 已烤入 1Panel: $fname"
 	done
+	mkdir -p files
+	cp -a "$stage"/. files/
+	rm -rf "$stage"
 	rm -f "$dl/.istorepanel-meta.gz" "$dl/.istorepanel-luci.gz"
 	return 0
 }
@@ -640,23 +651,25 @@ bake_istorepanel() {
 # 界面包 + 中文包 + luci-js-deps 空包，合计约 21KB），其余依赖只有 libc 与
 # luci-base、均已在固件内，无需改 Config。在线安装要先拉系统源索引、屡被
 # 源故障卡住，故同 bake_istorepanel：构建时按 iStore 官方 feed 索引下载
-# ipk 并校验 sha256，放进 files/ overlay（固件内 /usr/share/apmodem-offline），
-# 首启由 Files/etc/uci-defaults/99-install-apmodem 本地 opkg 安装；失败只
-# 跳过并清掉残包，不终止构建。
+# ipk 并校验 sha256，data.tar.gz 直接解进 files/ overlay（2026-12 lede
+# 换 apk 后首启 opkg 安装方案已失效，见 bake_istorepanel 注释）；另补
+# /etc/rc.d/S20ap_modem 链接（原 opkg postinst 的 enable 动作，init 脚本
+# START=20）。镜像内带包内默认配置（enabled '0'）；保留配置升级时用户
+# 配置还原覆盖。失败只跳过，不终止构建。
 bake_apmodem() {
-	local out="files/usr/share/apmodem-offline" dl="./dl"
+	local stage="./.bake-stage-apmodem" dl="./dl"
 	local meta_base="https://istore.istoreos.com/repo/all/meta"
 	local luci_base="https://istore.istoreos.com/repo/all/nas_luci"
 	local feed="" pkg="" base="" idx="" fh="" fname="" fhash="" got="" attempt=""
 	mkdir -p "$dl"
-	rm -rf "$out"
-	mkdir -p "$out"
+	rm -rf "$stage"
+	mkdir -p "$stage"
 	for feed in meta luci; do
 		[ "$feed" = "meta" ] && base="$meta_base" || base="$luci_base"
 		if ! curl -fsSL --connect-timeout 20 --max-time 120 \
 			-o "$dl/.apmodem-$feed.gz" "$base/Packages.gz"; then
 			echo ">> AP/光猫烤入跳过（$feed 索引下载失败）"
-			rm -rf "$out"
+			rm -rf "$stage"
 			return 0
 		fi
 	done
@@ -666,33 +679,41 @@ bake_apmodem() {
 		feed="${feed%% *}"
 		[ "$feed" = "meta" ] && base="$meta_base" || base="$luci_base"
 		idx="$dl/.apmodem-$feed.gz"
-		fh=$(zcat "$idx" | awk -v p="$pkg" 'BEGIN{RS="";FS="\n"} $1=="Package: " p {f="";h="";for(i=2;i<=NF;i++){if($i~/^Filename: /){sub(/^Filename: /,"",$i);f=$i}if($i~/^SHA256sum: /){sub(/^SHA256sum: /,"",$i);h=$i}}print f" "h}' | head -1)
+		fh=$(zcat "$idx" | awk -v p="$pkg" 'BEGIN{RS="";FS="
+"} $1=="Package: " p {f="";h="";for(i=2;i<=NF;i++){if($i~/^Filename: /){sub(/^Filename: /,"",$i);f=$i}if($i~/^SHA256sum: /){sub(/^SHA256sum: /,"",$i);h=$i}}print f" "h}' | head -1)
 		fname="${fh%% *}"
 		fhash="${fh##* }"
 		if [ -z "$fname" ] || [ -z "$fhash" ] || [ "$fname" = "$fhash" ]; then
 			echo ">> AP/光猫烤入跳过（索引中找不到 $pkg）"
-			rm -rf "$out"
+			rm -rf "$stage"
 			return 0
 		fi
 		got=""
 		for attempt in 1 2 3; do
-			rm -f "$out/$fname"
+			rm -f "$dl/$fname" "$dl/.apmodem-data.tar.gz"
 			if curl -fsSL --connect-timeout 20 --max-time 120 \
-				-o "$out/$fname" "$base/$fname" \
-				&& [ "$(sha256sum "$out/$fname" 2>/dev/null | cut -d' ' -f1)" = "$fhash" ]; then
+				-o "$dl/$fname" "$base/$fname" \
+				&& [ "$(sha256sum "$dl/$fname" 2>/dev/null | cut -d' ' -f1)" = "$fhash" ] \
+				&& tar -xzOf "$dl/$fname" ./data.tar.gz > "$dl/.apmodem-data.tar.gz" \
+				&& tar -xzpf "$dl/.apmodem-data.tar.gz" -C "$stage"; then
 				got=1
 				break
 			fi
-			echo ">> AP/光猫 ipk 下载/校验失败（第 ${attempt} 次）: $pkg"
+			echo ">> AP/光猫 ipk 下载/校验/解包失败（第 ${attempt} 次）: $pkg"
 			sleep 5
 		done
+		rm -f "$dl/$fname" "$dl/.apmodem-data.tar.gz"
 		if [ -z "$got" ]; then
 			echo ">> AP/光猫烤入跳过（$pkg 三次均失败）"
-			rm -rf "$out"
+			rm -rf "$stage"
 			return 0
 		fi
-		echo ">> 已烤入 AP/光猫离线包: $fname"
+		echo ">> 已烤入 AP/光猫: $fname"
 	done
+	mkdir -p files/etc/rc.d
+	cp -a "$stage"/. files/
+	ln -sf ../init.d/ap_modem files/etc/rc.d/S20ap_modem
+	rm -rf "$stage"
 	rm -f "$dl/.apmodem-meta.gz" "$dl/.apmodem-luci.gz"
 	return 0
 }
@@ -875,10 +896,10 @@ bump_latest "./feeds/packages/net/openlist/Makefile" OpenListTeam/OpenList
 # 之后执行，读到的才是最终版本/哈希；失败会立即终止构建，见函数注释）
 predownload_geodata
 
-# 1Panel（iStore 应用）离线 ipk 烤入 files/ overlay（首启本地安装，见函数注释）
+# 1Panel（iStore 应用）构建时解包烤入 files/ overlay（见函数注释）
 bake_istorepanel
 
-# 访问AP/光猫（iStore 应用 app-meta-ap-modem）离线 ipk 烤入 files/ overlay
+# 访问AP/光猫（iStore 应用 app-meta-ap-modem）构建时解包烤入 files/ overlay
 bake_apmodem
 
 echo "=================================================="
