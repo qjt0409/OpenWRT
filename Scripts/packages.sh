@@ -617,8 +617,7 @@ bake_istorepanel() {
 		feed="${feed%% *}"
 		[ "$feed" = "meta" ] && base="$meta_base" || base="$luci_base"
 		idx="$dl/.istorepanel-$feed.gz"
-		fh=$(zcat "$idx" | awk -v p="$pkg" 'BEGIN{RS="";FS="
-"} $1=="Package: " p {f="";h="";for(i=2;i<=NF;i++){if($i~/^Filename: /){sub(/^Filename: /,"",$i);f=$i}if($i~/^SHA256sum: /){sub(/^SHA256sum: /,"",$i);h=$i}}print f" "h}' | head -1)
+		fh=$(zcat "$idx" | awk -v p="$pkg" 'BEGIN{RS="";FS="\n"} $1=="Package: " p {f="";h="";for(i=2;i<=NF;i++){if($i~/^Filename: /){sub(/^Filename: /,"",$i);f=$i}if($i~/^SHA256sum: /){sub(/^SHA256sum: /,"",$i);h=$i}}print f" "h}' | head -1)
 		fname="${fh%% *}"
 		fhash="${fh##* }"
 		if [ -z "$fname" ] || [ -z "$fhash" ] || [ "$fname" = "$fhash" ]; then
@@ -697,8 +696,7 @@ bake_apmodem() {
 		feed="${feed%% *}"
 		[ "$feed" = "meta" ] && base="$meta_base" || base="$luci_base"
 		idx="$dl/.apmodem-$feed.gz"
-		fh=$(zcat "$idx" | awk -v p="$pkg" 'BEGIN{RS="";FS="
-"} $1=="Package: " p {f="";h="";for(i=2;i<=NF;i++){if($i~/^Filename: /){sub(/^Filename: /,"",$i);f=$i}if($i~/^SHA256sum: /){sub(/^SHA256sum: /,"",$i);h=$i}}print f" "h}' | head -1)
+		fh=$(zcat "$idx" | awk -v p="$pkg" 'BEGIN{RS="";FS="\n"} $1=="Package: " p {f="";h="";for(i=2;i<=NF;i++){if($i~/^Filename: /){sub(/^Filename: /,"",$i);f=$i}if($i~/^SHA256sum: /){sub(/^SHA256sum: /,"",$i);h=$i}}print f" "h}' | head -1)
 		fname="${fh%% *}"
 		fhash="${fh##* }"
 		if [ -z "$fname" ] || [ -z "$fhash" ] || [ "$fname" = "$fhash" ]; then
