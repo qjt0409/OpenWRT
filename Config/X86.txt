@@ -21,7 +21,15 @@ CONFIG_PACKAGE_luci-app-argon-config=y
 # 下一轮构建的 manifest 为准。同时 packages.sh 摘除 design 首启脚本的
 # 抢默认行，Files/etc/uci-defaults/99z-force-argon 再兜底钉死 Argon。
 # CONFIG_PACKAGE_luci-theme-design is not set
-# CONFIG_PACKAGE_luci-theme-bootstrap is not set
+# bootstrap 不再显式关闭（2026-12-14）：luci-light 硬依赖它，疑似显式
+# 关闭连带让 defconfig 摘掉 luci-light，luci 集合的依赖在 apk 安装阶段
+# 无法满足、整轮构建失败。bootstrap 在固件内不启用即可，默认主题由
+# 99z-force-argon 钉死 Argon。
+# luci 集合的两个依赖显式选上（2026-12-14）：上游变化后 defconfig 不再
+# 自动带入 luci-light / luci-app-package-manager，package/install 阶段
+# apk 报 unable to select packages。显式 =y 保证两者进固件。
+CONFIG_PACKAGE_luci-light=y
+CONFIG_PACKAGE_luci-app-package-manager=y
 
 # ===================== 科学上网 =====================
 CONFIG_PACKAGE_luci-app-passwall=y
