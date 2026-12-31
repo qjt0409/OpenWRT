@@ -885,9 +885,23 @@ bump_docker_stack() {
 # ---------- 追新执行 ----------
 bump_latest "$PACKAGE_DIR/lucky/Makefile" gdy666/lucky
 bump_latest "$PACKAGE_DIR/ddns-go/Makefile" jeessy2/ddns-go
+# ddns-go 的 Go module 路径带大版本后缀（…/ddns-go/v6、/v7），bump_latest 只改
+# PKG_VERSION 不改 GO_PKG：2026-12-29 上游升 7.0.x 后 GO_PKG 仍指 /v6，
+# 编译报 matched no packages / no Go files，12-30、12-31 两轮构建全挂。
+# 追新后按 PKG_VERSION 大版本同步 GO_PKG，并 grep 验证，同步不上就让构建早失败。
+ddns_major=$(sed -n 's/^PKG_VERSION:=//p' "$PACKAGE_DIR/ddns-go/Makefile" | cut -d. -f1)
+sed -i "s#^GO_PKG:=github.com/jeessy2/ddns-go/v[0-9]*#GO_PKG:=github.com/jeessy2/ddns-go/v$ddns_major#" "$PACKAGE_DIR/ddns-go/Makefile"
+grep -qx "GO_PKG:=github.com/jeessy2/ddns-go/v$ddns_major" "$PACKAGE_DIR/ddns-go/Makefile" || { echo ">> ddns-go GO_PKG 同步失败（大版本 $ddns_major）"; exit 1; }
+echo ">> ddns-go GO_PKG 已同步为 /v$ddns_major"
 bump_latest "$PACKAGE_DIR/xray-core/Makefile" XTLS/Xray-core
 bump_latest "$PACKAGE_DIR/sing-box/Makefile" SagerNet/sing-box
 bump_latest "$PACKAGE_DIR/hysteria/Makefile" apernet/hysteria "app/v"
+# hysteria 同类隐患：module 在 app/v2 子目录，GO_PKG_BUILD_PKG 写死 app/v2，
+# 将来升 3.x 时按大版本同步（与 ddns-go 同法）。
+hysteria_major=$(sed -n 's/^PKG_VERSION:=//p' "$PACKAGE_DIR/hysteria/Makefile" | cut -d. -f1)
+sed -i "s#^GO_PKG_BUILD_PKG:=\$(GO_PKG)/app/v[0-9]*#GO_PKG_BUILD_PKG:=\$(GO_PKG)/app/v$hysteria_major#" "$PACKAGE_DIR/hysteria/Makefile"
+grep -qxF "GO_PKG_BUILD_PKG:=\$(GO_PKG)/app/v$hysteria_major" "$PACKAGE_DIR/hysteria/Makefile" || { echo ">> hysteria GO_PKG_BUILD_PKG 同步失败（大版本 $hysteria_major）"; exit 1; }
+echo ">> hysteria GO_PKG_BUILD_PKG 已同步为 app/v$hysteria_major"
 bump_latest "$PACKAGE_DIR/chinadns-ng/Makefile" zfl9/chinadns-ng ""
 bump_latest "$PACKAGE_DIR/shadowsocks-rust/Makefile" shadowsocks/shadowsocks-rust
 bump_latest "$PACKAGE_DIR/shadow-tls/Makefile" ihciah/shadow-tls
@@ -902,6 +916,11 @@ bump_smartdns
 bump_linkease
 # OpenList 本体走 lede packages feed，直接对 feed 的 Makefile 追新（FRONTEND_VERSION 由 bump_latest 同步）
 bump_latest "./feeds/packages/net/openlist/Makefile" OpenListTeam/OpenList
+# OpenList 同类隐患：GO_PKG 带大版本后缀（…/OpenList/v4），将来升 5.x 时同步。
+openlist_major=$(sed -n 's/^PKG_VERSION:=//p' "./feeds/packages/net/openlist/Makefile" | cut -d. -f1)
+sed -i "s#^GO_PKG:=github.com/OpenListTeam/OpenList/v[0-9]*#GO_PKG:=github.com/OpenListTeam/OpenList/v$openlist_major#" "./feeds/packages/net/openlist/Makefile"
+grep -qx "GO_PKG:=github.com/OpenListTeam/OpenList/v$openlist_major" "./feeds/packages/net/openlist/Makefile" || { echo ">> OpenList GO_PKG 同步失败（大版本 $openlist_major）"; exit 1; }
+echo ">> OpenList GO_PKG 已同步为 /v$openlist_major"
 # Docker 全家桶联动追新暂时停用（2026-11-01）：验证构建 run 41226023294 中
 # containerd 升到 2.4.2 后编译失败（go:embed 资源文件缺失：
 # pattern autocomplete / markdown.md.gotmpl: no matching files found），
