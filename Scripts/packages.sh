@@ -119,16 +119,33 @@ refresh_gnulib
 
 # 克隆完整仓库到 ./package/<name>，自动清理旧目录
 clone_pkg() {
-	local name="$1" repo="$2" branch="$3"
+	local name="$1" repo="$2" branch="$3" nomk="${4:-}" attempt=""
 	echo "=================================================="
 	echo ">> 安装插件源码: $name"
 	echo ">> 仓库: https://github.com/$repo.git (分支: $branch)"
 	rm -rf "$PACKAGE_DIR/$name"
-	git clone -q --depth=1 --single-branch --branch "$branch" \
-		"https://github.com/$repo.git" "$PACKAGE_DIR/$name" || {
-		echo "!! 克隆失败: $name"
+	for attempt in 1 2 3; do
+		if timeout 300 git clone -q --depth=1 --single-branch --branch "$branch" \
+			"https://github.com/$repo.git" "$PACKAGE_DIR/$name"; then
+			break
+		fi
+		rm -rf "$PACKAGE_DIR/$name"
+		[ "$attempt" = "3" ] && { echo "!! 克隆失败（三次）: $name"; exit 1; }
+		echo ">> 克隆失败重试（第 ${attempt} 次）: $name"
+		sleep 10
+	done
+	echo ">> $name 上游 HEAD: $(git -C "$PACKAGE_DIR/$name" rev-parse --short HEAD 2>/dev/null || echo 未知)"
+	# 终局校验（2026-12-31 审计）：上游改结构时包会静默消失、构建全绿。
+	# 单包仓库根目录必须有 Makefile；多包仓库（nomk）至少要有子包 Makefile。
+	if [ "$nomk" = "nomk" ]; then
+		if [ -z "$(find "$PACKAGE_DIR/$name" -maxdepth 3 -name Makefile -print -quit 2>/dev/null)" ]; then
+			echo "!! $name 克隆后找不到任何 Makefile，上游结构可能已变，终止构建"
+			exit 1
+		fi
+	elif [ ! -f "$PACKAGE_DIR/$name/Makefile" ]; then
+		echo "!! $name 根目录无 Makefile，上游结构可能已变，终止构建"
 		exit 1
-	}
+	fi
 }
 
 # 从大仓库中提取指定子目录到 ./package/<name>
@@ -140,6 +157,10 @@ extract_dir() {
 	fi
 	rm -rf "$PACKAGE_DIR/$dest"
 	cp -rf "$src" "$PACKAGE_DIR/$dest"
+	if [ ! -f "$PACKAGE_DIR/$dest/Makefile" ]; then
+		echo "!! 提取后无 Makefile: $dest（源 $src），上游结构可能已变，终止构建"
+		exit 1
+	fi
 	echo ">> 提取: $src -> $PACKAGE_DIR/$dest"
 }
 
@@ -147,19 +168,22 @@ extract_dir() {
 # openwrt-passwall 仓库根无 Makefile（多包仓库），需提取子目录到 package/<包名>，
 # 目录名与包名一致时才会覆盖 lede feed 自带旧版（lucky 已验证此机制）。
 # 依赖包 monorepo：全部子目录提取，确保 passwall 全家桶均为 Openwrt-Passwall 官方最新。
-clone_pkg openwrt-passwall-src Openwrt-Passwall/openwrt-passwall main
+clone_pkg openwrt-passwall-src Openwrt-Passwall/openwrt-passwall main nomk
 extract_dir "$PACKAGE_DIR/openwrt-passwall-src/luci-app-passwall" luci-app-passwall
 rm -rf "$PACKAGE_DIR/openwrt-passwall-src"
 
-clone_pkg openwrt-passwall2-src Openwrt-Passwall/openwrt-passwall2 main
+clone_pkg openwrt-passwall2-src Openwrt-Passwall/openwrt-passwall2 main nomk
 extract_dir "$PACKAGE_DIR/openwrt-passwall2-src/luci-app-passwall2" luci-app-passwall2
 rm -rf "$PACKAGE_DIR/openwrt-passwall2-src"
 
-clone_pkg openwrt-passwall-packages-src Openwrt-Passwall/openwrt-passwall-packages main
+clone_pkg openwrt-passwall-packages-src Openwrt-Passwall/openwrt-passwall-packages main nomk
 for sub in "$PACKAGE_DIR/openwrt-passwall-packages-src"/*/; do
 	name=$(basename "$sub")
 	[ -f "$sub/Makefile" ] || continue
 	extract_dir "${sub%/}" "$name"
+	# 自动清理 feed 同名包（2026-12-31 审计：手写清单漏了 smartdns，
+	# 同名重复定义靠 OVERRIDE 蒙对；上游新增同名包时同理自动清）
+	rm -rf "./package/feeds/packages/net/$name" "./feeds/packages/net/$name"
 done
 rm -rf "$PACKAGE_DIR/openwrt-passwall-packages-src"
 
@@ -179,6 +203,7 @@ rm -rf ./package/feeds/luci/applications/luci-app-passwall \
 	./package/feeds/packages/net/shadow-tls ./feeds/packages/net/shadow-tls \
 	./package/feeds/packages/net/shadowsocks-rust ./feeds/packages/net/shadowsocks-rust \
 	./package/feeds/packages/net/shadowsocksr-libev ./feeds/packages/net/shadowsocksr-libev \
+	./package/feeds/packages/net/smartdns ./feeds/packages/net/smartdns \
 	./package/feeds/packages/net/simple-obfs ./feeds/packages/net/simple-obfs \
 	./package/feeds/packages/net/tcping ./feeds/packages/net/tcping \
 	./package/feeds/packages/net/v2ray-geodata ./feeds/packages/net/v2ray-geodata \
@@ -192,7 +217,7 @@ echo ">> 已用 Openwrt-Passwall 官方最新全家桶，并移除 lede feed 同
 # 并移除 lede feed 自带旧版，保证用官方 master 最新（0.47.156+）。
 # 注：clash / clash-meta 内核不在固件内，首次运行在 OpenClash 界面「内核下载」获取
 # （可先用 PassWall 代理保证能下载）。
-clone_pkg openclash-src vernesong/OpenClash master
+clone_pkg openclash-src vernesong/OpenClash master nomk
 extract_dir "$PACKAGE_DIR/openclash-src/luci-app-openclash" luci-app-openclash
 rm -rf "$PACKAGE_DIR/openclash-src"
 rm -rf ./package/feeds/luci/applications/luci-app-openclash \
@@ -218,7 +243,8 @@ DESIGN_DEF=./feeds/luci/themes/luci-theme-design/root/etc/uci-defaults/30_luci-t
 if [ -f "$DESIGN_DEF" ]; then
 	sed -i '/set luci\.main\.mediaurlbase=\/luci-static\/design/d' "$DESIGN_DEF"
 	if grep -q "mediaurlbase=/luci-static/design" "$DESIGN_DEF"; then
-		echo "!! 警告：design 首启脚本的抢默认行未摘除干净"
+		echo "!! design 首启脚本的抢默认行未摘除干净，终止构建"
+		exit 1
 	else
 		echo ">> design 主题首启抢默认已摘除（默认主题钉死 Argon）"
 	fi
@@ -241,7 +267,7 @@ echo ">> 已用 tty228 官方版 wechatpush，并移除 lede feed 同名旧版"
 # 此前整仓克隆到 package/luci-app-ddns-go 且未提取子目录、未移除 feed 同名版，
 # 实际生效的是 lede feed 版。改为与 passwall/lucky 相同的 extract_dir 方式落地，
 # 并移除 feed 的 luci 界面包与 packages 的 ddns-go 核心包，保证用克隆版。
-clone_pkg luci-app-ddns-go-src sirpdboy/luci-app-ddns-go main
+clone_pkg luci-app-ddns-go-src sirpdboy/luci-app-ddns-go main nomk
 extract_dir "$PACKAGE_DIR/luci-app-ddns-go-src/ddns-go" ddns-go
 extract_dir "$PACKAGE_DIR/luci-app-ddns-go-src/luci-app-ddns-go" luci-app-ddns-go
 rm -rf "$PACKAGE_DIR/luci-app-ddns-go-src"
@@ -256,6 +282,7 @@ echo ">> 已用 sirpdboy 官方版 ddns-go（子目录提取），并移除 lede
 #    「保存并应用」服务永不启动（界面恒显示未运行）。默认改为启用；
 #    已保存过配置者升级时 conffiles 保留其配置，不受影响。
 sed -i 's/GO_PKG_LDFLAGS_X:=main\.Version=/GO_PKG_LDFLAGS_X:=main.version=/' "$PACKAGE_DIR/ddns-go/Makefile"
+grep -q '^GO_PKG_LDFLAGS_X:=main\.version=' "$PACKAGE_DIR/ddns-go/Makefile" || { echo "!! ddns-go 版本注入修正未命中，终止构建"; exit 1; }
 # 3) 同一 Makefile 还多了一行 GO_PKG_LDFLAGS:=$(GO_PKG_LDFLAGS_X)（feed 版没有）：
 #    golang-package.mk 拼的是「$(GO_PKG_LDFLAGS) + patsubst(-X, GO_PKG_LDFLAGS_X)」，
 #    结果变成 -ldflags "main.version=6.17.7 -X main.version=6.17.7"，带头的裸 token
@@ -263,18 +290,26 @@ sed -i 's/GO_PKG_LDFLAGS_X:=main\.Version=/GO_PKG_LDFLAGS_X:=main.version=/' "$P
 #    （26.11.02 / 26.11.03 固件二进制均实证无版本号）。整行删掉，与 feed 版一致；
 #    本地已按 golang-package.mk 公式模拟：删后 -ldflags 为干净的 "-X main.version=…"。
 sed -i '/^GO_PKG_LDFLAGS:=$(GO_PKG_LDFLAGS_X)$/d' "$PACKAGE_DIR/ddns-go/Makefile"
+if grep -q '^GO_PKG_LDFLAGS:=$(GO_PKG_LDFLAGS_X)$' "$PACKAGE_DIR/ddns-go/Makefile"; then
+	echo "!! ddns-go 多余 GO_PKG_LDFLAGS 行未删掉，终止构建"; exit 1
+fi
 # 4) 界面包「重置账户密码」按钮第一步要以 LuCI 会话执行 /usr/bin/ddns-go
 #    -resetPassword，但其 rpcd ACL 只给了 init.d 等几个路径的 exec、漏了本体，
 #    点了必报「没有权限」（2026-11-03 用户实机复现）。给 ACL 补上本体 exec；
 #    本地已验证补后 JSON 合法。
-sed -i 's#"/etc/init.d/ddns-go": \[ "exec" \],#&\n\t\t\t\t"/usr/bin/ddns-go": [ "exec" ],#' "$PACKAGE_DIR/luci-app-ddns-go/root/usr/share/rpcd/acl.d/luci-app-ddns-go.json"
+DDNS_ACL="$PACKAGE_DIR/luci-app-ddns-go/root/usr/share/rpcd/acl.d/luci-app-ddns-go.json"
+if ! grep -q '"/usr/bin/ddns-go"' "$DDNS_ACL"; then
+	sed -i 's#"/etc/init.d/ddns-go": \[ "exec" \],#&\n\t\t\t\t"/usr/bin/ddns-go": [ "exec" ],#' "$DDNS_ACL"
+fi
+grep -q '"/usr/bin/ddns-go": \[ "exec" \]' "$DDNS_ACL" || { echo "!! ddns-go ACL 补 exec 未命中，终止构建"; exit 1; }
 sed -i "s/option enabled '0'/option enabled '1'/" "$PACKAGE_DIR/ddns-go/files/ddns-go.conf"
+grep -q "option enabled '1'" "$PACKAGE_DIR/ddns-go/files/ddns-go.conf" || { echo "!! ddns-go 默认启用修正未命中，终止构建"; exit 1; }
 echo ">> 已修正 ddns-go 版本注入（main.version）与默认启用"
 # lucky：官方 gdy666 仓库（程序 + 界面两个子包，均取 main 最新；
 # 程序本体版本构建时由文末 bump_latest 按 gdy666/lucky 最新 Release 自动追新）
 # 程序包 lucky/（装 /etc/init.d/lucky）
 # 界面包 luci-app-lucky/（仅装 luckyarch，不装 init.d，避免文件冲突）
-clone_pkg luci-app-lucky-src gdy666/luci-app-lucky main
+clone_pkg luci-app-lucky-src gdy666/luci-app-lucky main nomk
 extract_dir "$PACKAGE_DIR/luci-app-lucky-src/lucky" lucky
 extract_dir "$PACKAGE_DIR/luci-app-lucky-src/luci-app-lucky" luci-app-lucky
 rm -rf "$PACKAGE_DIR/luci-app-lucky-src"
@@ -307,7 +342,8 @@ if grep -q "/mnt/sdb2/tongji" ./feeds/packages/utils/bandwidthd/files/bandwidthd
 	&& ! grep -q "/tmp/bandwidthd" ./feeds/packages/utils/bandwidthd/files/bandwidthd.init; then
 	echo ">> bandwidthd 数据目录已改为 /mnt/sdb2/tongji（持久化）"
 else
-	echo "!! 警告：bandwidthd init 数据目录替换未完全命中，统计数据仍会落在 /tmp（重启丢失）"
+	echo "!! bandwidthd init 数据目录替换未完全命中，终止构建"
+	exit 1
 fi
 # 工作目录补丁（2026-11-09 实机定位）：守护进程写图走 ./htdocs/ 前缀（靠
 # /htdocs 软链进数据目录），但写 CDF 用无前缀相对文件名、按进程工作目录
@@ -319,7 +355,8 @@ sed -i 's#procd_set_param command /usr/sbin/bandwidthd#procd_set_param command /
 if grep -q 'cd /mnt/sdb2/tongji' ./feeds/packages/utils/bandwidthd/files/bandwidthd.init; then
 	echo ">> bandwidthd 启动工作目录已钉到 /mnt/sdb2/tongji（CDF 落盘位置修正）"
 else
-	echo "!! 警告：bandwidthd 启动命令包装未命中，CDF 仍会落到根目录"
+	echo "!! bandwidthd 启动命令包装未命中，终止构建"
+	exit 1
 fi
 # WAN 每日/每月总流量统计 wanstats（2026-11-09 用户要求，与上面原版
 # luci-app-bandwidthd 并存、互不依赖）：独立子包 luci-app-wanstats 在
@@ -329,20 +366,21 @@ fi
 # 按 Padavan rstats 方式统计 WAN 口每日/每月总量，统计接口可选
 # （默认 auto 跟随 wan）；默认数据目录经 Files/etc/config/wanstats
 # 注入为 /mnt/sdb2/tongji-wan，保存 13 个月、超期自动删除。
-clone_pkg luci-app-bandwidthd-src qjt0409/luci-app-bandwidthd main
+clone_pkg luci-app-bandwidthd-src qjt0409/luci-app-bandwidthd main nomk
 extract_dir "$PACKAGE_DIR/luci-app-bandwidthd-src/luci-app-wanstats" luci-app-wanstats
 rm -rf "$PACKAGE_DIR/luci-app-bandwidthd-src"
 
 # ---------- 文件列表：Alist（已按用户要求移除，不编译） ----------
 
 # ---------- iStore 应用商店（大仓库按需提取） ----------
-clone_pkg istore-src linkease/istore main
+clone_pkg istore-src linkease/istore main nomk
 for d in luci-app-store luci-lib-taskd luci-lib-xterm taskd; do
 	extract_dir "$PACKAGE_DIR/istore-src/luci/$d" "$d"
 done
 # iStore 前端语言由 i18n.translate("istore_vue_lang") 决定，
 # 未翻译时默认 en。注入 po 翻译让前端使用中文。
 mkdir -p "$PACKAGE_DIR/luci-app-store/po/zh-cn"
+if [ ! -f "$PACKAGE_DIR/luci-app-store/po/zh-cn/app.po" ]; then
 cat > "$PACKAGE_DIR/luci-app-store/po/zh-cn/app.po" <<'PO'
 msgid ""
 msgstr ""
@@ -352,6 +390,7 @@ msgstr ""
 msgid "istore_vue_lang"
 msgstr "zh-cn"
 PO
+fi
 # 修复 iStore 本体中文目录缺失（实测发布固件里只有 iStore.zh-tw.lmo、无 zh-cn）：
 # luci-app-store 的正式翻译在 src/po/zh-cn/iStore.po，但其 src/Makefile 的
 # 安装循环直接用语言代码当目录名（zh_Hans），不走 luci.mk 的 zh-cn 别名映射，
@@ -374,10 +413,10 @@ rm -rf "$PACKAGE_DIR/istore-src"
 # 先移除 lede feed 自带同名旧版（luci-app-dockerman / luci-lib-docker），避免同名包重复定义。
 rm -rf ./package/feeds/luci/applications/luci-app-dockerman ./feeds/luci/applications/luci-app-dockerman
 rm -rf ./package/feeds/luci/applications/luci-lib-docker ./feeds/luci/applications/luci-lib-docker
-clone_pkg luci-app-dockerman-src lisaac/luci-app-dockerman master
+clone_pkg luci-app-dockerman-src lisaac/luci-app-dockerman master nomk
 extract_dir "$PACKAGE_DIR/luci-app-dockerman-src/applications/luci-app-dockerman" luci-app-dockerman
 rm -rf "$PACKAGE_DIR/luci-app-dockerman-src"
-clone_pkg luci-lib-docker-src lisaac/luci-lib-docker master
+clone_pkg luci-lib-docker-src lisaac/luci-lib-docker master nomk
 extract_dir "$PACKAGE_DIR/luci-lib-docker-src/collections/luci-lib-docker" luci-lib-docker
 rm -rf "$PACKAGE_DIR/luci-lib-docker-src"
 
@@ -385,26 +424,26 @@ rm -rf "$PACKAGE_DIR/luci-lib-docker-src"
 # 与 dockerman 同为 lisaac 仓库群：根无 Makefile，提取 applications/luci-app-diskman；
 # 依赖 parted/e2fsprogs/smartmontools/blkid 均由 lede packages feed 提供，无需额外处理。
 rm -rf ./package/feeds/luci/applications/luci-app-diskman ./feeds/luci/applications/luci-app-diskman
-clone_pkg luci-app-diskman-src lisaac/luci-app-diskman master
+clone_pkg luci-app-diskman-src lisaac/luci-app-diskman master nomk
 extract_dir "$PACKAGE_DIR/luci-app-diskman-src/applications/luci-app-diskman" luci-app-diskman
 rm -rf "$PACKAGE_DIR/luci-app-diskman-src"
 echo ">> 已用 lisaac 官方版 luci-app-diskman，并移除 lede feed 同名旧版"
 
 # ---------- 易有云 LinkEase（大仓库按需提取） ----------
-clone_pkg nas-packages linkease/nas-packages master
+clone_pkg nas-packages linkease/nas-packages master nomk
 for d in linkease linkease-common-bin; do
 	extract_dir "$PACKAGE_DIR/nas-packages/network/services/$d" "$d"
 done
 rm -rf "$PACKAGE_DIR/nas-packages"
 
-clone_pkg nas-packages-luci linkease/nas-packages-luci main
+clone_pkg nas-packages-luci linkease/nas-packages-luci main nomk
 for d in luci-app-linkease luci-lib-linkeasefile; do
 	extract_dir "$PACKAGE_DIR/nas-packages-luci/luci/$d" "$d"
 done
 rm -rf "$PACKAGE_DIR/nas-packages-luci"
 
 # ---------- OAF 行为管理（appfilter 用户态 + oaf 内核模块 + luci 界面） ----------
-clone_pkg OpenAppFilter destan19/OpenAppFilter master
+clone_pkg OpenAppFilter destan19/OpenAppFilter master nomk
 
 # 安全校验：lede 自带 OAF 残留会导致 kconfig 重复符号（递归依赖错误）
 CONFLICT=$(find ./feeds ./package/feeds -maxdepth 4 -type d \( -name "open-app-filter" -o -name "luci-app-appfilter" \) 2>/dev/null)
@@ -434,11 +473,11 @@ fi
 latest_tag() {
 	local repo="$1" tag=""
 	if [ -n "${GITHUB_TOKEN:-}" ]; then
-		tag=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
+		tag=$(curl -fsSL --connect-timeout 15 --max-time 60 -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
 			"https://api.github.com/repos/$repo/releases/latest" 2>/dev/null \
 			| sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1 || true)
 	else
-		tag=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+		tag=$(curl -fsSL --connect-timeout 15 --max-time 60 -H "Accept: application/vnd.github+json" \
 			"https://api.github.com/repos/$repo/releases/latest" 2>/dev/null \
 			| sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1 || true)
 	fi
@@ -450,12 +489,37 @@ skip_hashes() {
 	sed -i -E 's/^([[:space:]]*(PKG_HASH|HASH|PKG_MIRROR_HASH):=)[0-9a-f]{64}/\1skip/' "$1"
 }
 
+# 版本比较：$1 是否严格大于 $2（sort -V 语义；日期版/时间戳版同样适用）
+ver_newer() {
+	[ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | tail -1)" = "$1" ]
+}
+
+# 把 Makefile 里 $(VAR) 形式的引用按字面量定义展开一轮；仍含 $ 返回空
+expand_mk_vars() {
+	local mk="$1" str="$2" var="" val="" i=0
+	while [ $i -lt 5 ]; do
+		var=$(printf '%s' "$str" | grep -oP '\$\(\K[A-Za-z0-9_]+(?=\))' | head -1 || true)
+		[ -n "$var" ] || break
+		val=$(grep -m1 -oP "^${var}:=\K.+" "$mk" 2>/dev/null || true)
+		# lucky 的 LUCKY_ARCH 是条件赋值、首行留空，本机目标固定 x86_64
+		[ "$var" = "LUCKY_ARCH" ] && val="x86_64"
+		[ -n "$val" ] || return 0
+		str=$(printf '%s' "$str" | sed "s#\$($var)#$val#g")
+		i=$((i+1))
+	done
+	case "$str" in *'$'*) return 0 ;; esac
+	printf '%s' "$str"
+}
+
 # 通用追新：bump_latest <Makefile> <上游仓库> [tag 前缀，默认 v]
 # 覆盖单 PKG_VERSION 型包（含多 hash 的 chinadns-ng、hysteria 的 app/v 前缀）。
 # 若 Makefile 带 FRONTEND_VERSION（OpenList），同步升到同一版本。
+# 2026-12-31 审计加固：只升不降；升版后验下载地址存在、Go 包验 go.mod
+# 的 module 路径与 go/toolchain 指令不超 feed 工具链，任一不过整组回退旧版
+# （追新失败绝不让构建失败的原原则不变）。
 bump_latest() {
-	local mk="$1" upstream="$2" prefix="${3:-v}"
-	local tag="" ver="" old=""
+	local mk="$1" upstream="$2" prefix="${3-v}"
+	local tag="" ver="" old="" bak="" url="" src="" name="" gomod="" mod="" gopkg="" need="" feedgo=""
 	if [ ! -f "$mk" ]; then
 		echo ">> 追新跳过（Makefile 不存在）: $mk"
 		return 0
@@ -476,11 +540,64 @@ bump_latest() {
 		echo ">> 已是最新: $upstream $old"
 		return 0
 	fi
+	if ! ver_newer "$ver" "$old"; then
+		echo ">> 追新跳过（上游 $ver 不比包装 $old 新，不降级）: $upstream"
+		return 0
+	fi
+	bak=$(mktemp)
+	cp "$mk" "$bak"
 	sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$ver/" "$mk"
 	skip_hashes "$mk"
 	if grep -q '^FRONTEND_VERSION:=' "$mk"; then
 		sed -i "s/^FRONTEND_VERSION:=.*/FRONTEND_VERSION:=$ver/" "$mk"
 	fi
+	if ! grep -qx "PKG_VERSION:=$ver" "$mk"; then
+		echo ">> 追新跳过（PKG_VERSION 行未改动成功，保留 $old）: $upstream"
+		cp "$bak" "$mk"; rm -f "$bak"; return 0
+	fi
+	# 下载地址预检：拼 PKG_SOURCE_URL + PKG_SOURCE 并展开变量，HEAD 不通回退
+	url=$(grep -m1 -oP '^PKG_SOURCE_URL:=\K.+' "$mk" 2>/dev/null || true)
+	src=$(grep -m1 -oP '^PKG_SOURCE:=\K.+' "$mk" 2>/dev/null || true)
+	name=$(grep -m1 -oP '^PKG_NAME:=\K.+' "$mk" 2>/dev/null || true)
+	[ -n "$src" ] || src="\$(PKG_NAME)-\$(PKG_VERSION).tar.gz"
+	if [ -n "$url" ]; then
+		url=$(expand_mk_vars "$mk" "$url")
+		src=$(expand_mk_vars "$mk" "$src")
+		if [ -n "$url" ] && [ -n "$src" ]; then
+			case "$url" in */) url="$url$src" ;; *) url="$url/$src" ;; esac
+			if ! curl -fsSIL --connect-timeout 15 --max-time 60 -o /dev/null "$url"; then
+				echo ">> 追新跳过（新版下载地址不存在: $url，保留 $old）: $upstream"
+				cp "$bak" "$mk"; rm -f "$bak"; return 0
+			fi
+		fi
+	fi
+	# Go 包预检：module 路径与 GO_PKG 对得上（忽略 /vN 后缀差异，同步块随后
+	# 修正）、go/toolchain 指令不超 feed Go 版本
+	gopkg=$(grep -m1 -oP '^GO_PKG:=\K.+' "$mk" 2>/dev/null || true)
+	if [ -n "$gopkg" ]; then
+		gomod=$(curl -fsSL --connect-timeout 15 --max-time 60 \
+			"https://raw.githubusercontent.com/$upstream/$tag/go.mod" 2>/dev/null || true)
+		if [ -z "$gomod" ]; then
+			gomod=$(curl -fsSL --connect-timeout 15 --max-time 60 \
+				"https://raw.githubusercontent.com/$upstream/$tag/app/go.mod" 2>/dev/null || true)
+		fi
+		if [ -n "$gomod" ]; then
+			mod=$(printf '%s' "$gomod" | sed -n 's/^module[[:space:]]*//p' | head -1)
+			case "$(printf '%s' "$mod" | sed 's#/v[0-9]*$##')" in
+				"$(printf '%s' "$gopkg" | sed 's#/v[0-9]*$##')"*) ;;
+				*)
+					echo ">> 追新跳过（module 路径 $mod 与 GO_PKG $gopkg 对不上，保留 $old）: $upstream"
+					cp "$bak" "$mk"; rm -f "$bak"; return 0 ;;
+			esac
+			need=$(printf '%s' "$gomod" | sed -n 's/^toolchain go//p; s/^go[[:space:]]*//p' | sort -V | tail -1)
+			feedgo=$(grep -m1 -oP '^GO_VERSION_MAJOR_MINOR:=\K.+' ./feeds/packages/lang/golang/golang/Makefile 2>/dev/null || true)
+			if [ -n "$need" ] && [ -n "$feedgo" ] && ver_newer "$need" "$feedgo.99"; then
+				echo ">> 追新跳过（新版需 Go $need，feed 只有 $feedgo.x，保留 $old）: $upstream"
+				cp "$bak" "$mk"; rm -f "$bak"; return 0
+			fi
+		fi
+	fi
+	rm -f "$bak"
 	echo ">> 已追新: $upstream $old -> $ver"
 	return 0
 }
@@ -500,6 +617,10 @@ bump_geodata() {
 		fi
 		if [ "$tag" = "$old" ]; then
 			echo ">> 已是最新: $repo $old"
+			continue
+		fi
+		if ! ver_newer "$tag" "$old"; then
+			echo ">> 追新跳过（上游 $tag 不比包装 $old 新，不降级）: $repo"
 			continue
 		fi
 		sed -i "s/^${var}:=.*/${var}:=$tag/" "$mk"
@@ -647,6 +768,15 @@ bake_istorepanel() {
 		fi
 		echo ">> 已烤入 1Panel: $fname"
 	done
+	# 哨兵校验：ipk 内容形态变化（拆包/改名/变空）时在此响亮失败，
+	# 不发布缺应用的固件（2026-12-31 审计）
+	for sentinel in usr/lib/lua/luci/controller/istorepanel.lua etc/config/istorepanel; do
+		if [ ! -f "$stage/$sentinel" ]; then
+			echo ">> 1Panel 烤入失败（哨兵文件缺失: $sentinel），终止构建"
+			rm -rf "$stage"
+			return 1
+		fi
+	done
 	mkdir -p files
 	cp -a "$stage"/. files/
 	rm -rf "$stage"
@@ -726,6 +856,15 @@ bake_apmodem() {
 		fi
 		echo ">> 已烤入 AP/光猫: $fname"
 	done
+	# 哨兵校验：ipk 内容形态变化（拆包/改名/变空）时在此响亮失败，
+	# 不发布缺应用的固件（2026-12-31 审计）
+	for sentinel in etc/init.d/ap_modem etc/config/ap_modem; do
+		if [ ! -f "$stage/$sentinel" ]; then
+			echo ">> AP/光猫烤入失败（哨兵文件缺失: $sentinel），终止构建"
+			rm -rf "$stage"
+			return 1
+		fi
+	done
 	mkdir -p files/etc/rc.d
 	cp -a "$stage"/. files/
 	ln -sf ../init.d/ap_modem files/etc/rc.d/S20ap_modem
@@ -736,7 +875,7 @@ bake_apmodem() {
 
 # naiveproxy：tag 形如 v154.0.8037.49-5，版本与 PKG_RELEASE 联动
 bump_naiveproxy() {
-	local mk="$PACKAGE_DIR/naiveproxy/Makefile" tag="" body="" rel="" old=""
+	local mk="$PACKAGE_DIR/naiveproxy/Makefile" tag="" body="" rel="" old="" oldrel=""
 	[ -f "$mk" ] || { echo ">> 追新跳过（naiveproxy Makefile 不存在）"; return 0; }
 	old=$(grep -m1 -oP '^PKG_VERSION:=\K.+' "$mk" 2>/dev/null || true)
 	tag=$(latest_tag klzgrad/naiveproxy)
@@ -747,8 +886,13 @@ bump_naiveproxy() {
 	body="${tag#v}"
 	rel="${body##*-}"
 	body="${body%-*}"
-	if [ "$body" = "$old" ]; then
-		echo ">> 已是最新: klzgrad/naiveproxy $old"
+	oldrel=$(grep -m1 -oP '^PKG_RELEASE:=\K.+' "$mk" 2>/dev/null || true)
+	if [ "$body" = "$old" ] && [ "$rel" = "$oldrel" ]; then
+		echo ">> 已是最新: klzgrad/naiveproxy $old-$oldrel"
+		return 0
+	fi
+	if ! ver_newer "$body-$rel" "$old-$oldrel"; then
+		echo ">> 追新跳过（上游 $body-$rel 不比包装 $old-$oldrel 新，不降级）: klzgrad/naiveproxy"
 		return 0
 	fi
 	sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$body/" "$mk"
@@ -790,7 +934,7 @@ bump_smartdns() {
 # 多个应用，不能用 releases/latest，改用 ls-remote 按前缀取最大版本）
 bump_linkease() {
 	local ver="" f="" old=""
-	ver=$(git ls-remote --tags --refs https://github.com/istoreos/istoreos-app-hub.git 2>/dev/null \
+	ver=$(timeout 60 git ls-remote --tags --refs https://github.com/istoreos/istoreos-app-hub.git 2>/dev/null \
 		| sed -n 's|.*refs/tags/linkease-runtime-v\([0-9][0-9.]*\)$|\1|p' | sort -Vu | tail -1 || true)
 	if [ -z "$ver" ]; then
 		echo ">> 追新跳过（未取到 linkease-runtime 最新版）"
@@ -813,6 +957,10 @@ bump_linkease() {
 	for f in "$PACKAGE_DIR/linkease/Makefile" "$PACKAGE_DIR/linkease-common-bin/Makefile"; do
 		[ -f "$f" ] || continue
 		old=$(grep -m1 -oP '^PKG_SOURCE_DATE:=\K.+' "$f" 2>/dev/null || true)
+		if [ -n "$old" ] && ! ver_newer "$ver" "$old"; then
+			echo ">> 已是最新或包装更新: linkease-runtime $old"
+			continue
+		fi
 		if [ "$ver" = "$old" ]; then
 			echo ">> 已是最新: linkease-runtime $old"
 			continue
@@ -901,10 +1049,14 @@ bump_latest "$PACKAGE_DIR/hysteria/Makefile" apernet/hysteria "app/v"
 hysteria_major=$(sed -n 's/^PKG_VERSION:=//p' "$PACKAGE_DIR/hysteria/Makefile" | cut -d. -f1)
 sed -i "s#^GO_PKG_BUILD_PKG:=\$(GO_PKG)/app/v[0-9]*#GO_PKG_BUILD_PKG:=\$(GO_PKG)/app/v$hysteria_major#" "$PACKAGE_DIR/hysteria/Makefile"
 grep -qxF "GO_PKG_BUILD_PKG:=\$(GO_PKG)/app/v$hysteria_major" "$PACKAGE_DIR/hysteria/Makefile" || { echo ">> hysteria GO_PKG_BUILD_PKG 同步失败（大版本 $hysteria_major）"; exit 1; }
+sed -i "s#app/v[0-9]*/cmd#app/v$hysteria_major/cmd#g" "$PACKAGE_DIR/hysteria/Makefile"
 echo ">> hysteria GO_PKG_BUILD_PKG 已同步为 app/v$hysteria_major"
 bump_latest "$PACKAGE_DIR/chinadns-ng/Makefile" zfl9/chinadns-ng ""
 bump_latest "$PACKAGE_DIR/shadowsocks-rust/Makefile" shadowsocks/shadowsocks-rust
-bump_latest "$PACKAGE_DIR/shadow-tls/Makefile" ihciah/shadow-tls
+# shadow-tls 移出追新（2026-12-31 审计）：包装带 3 个补丁对应上游已合并
+# 的 PR，上游自 2023 年 v0.2.25 后未发版，下次发版补丁几乎必打不上、
+# bump 每轮抢跑整轮挂。随包装维护者适配节奏走，不自动追。
+# bump_latest "$PACKAGE_DIR/shadow-tls/Makefile" ihciah/shadow-tls
 bump_latest "$PACKAGE_DIR/geoview/Makefile" snowie2000/geoview ""
 bump_latest "$PACKAGE_DIR/v2ray-plugin/Makefile" teddysun/v2ray-plugin
 bump_latest "$PACKAGE_DIR/xray-plugin/Makefile" teddysun/xray-plugin
@@ -912,8 +1064,10 @@ bump_latest "$PACKAGE_DIR/microsocks/Makefile" rofl0r/microsocks
 bump_latest "$PACKAGE_DIR/ipt2socks/Makefile" zfl9/ipt2socks
 bump_geodata
 bump_naiveproxy
-bump_smartdns
-bump_linkease
+# smartdns 不再追新（2026-12-31 审计）：passwall 包装已跟 Release48.5
+# 之后的快照（48.5.20261230）且源码迁到 smartdns 组织，bump_smartdns
+# 查旧仓 pymumu 的 Release48.5，每轮把包装版静默降级约 40 天。
+# bump_smartdnsbump_linkease
 # OpenList 本体走 lede packages feed，直接对 feed 的 Makefile 追新（FRONTEND_VERSION 由 bump_latest 同步）
 bump_latest "./feeds/packages/net/openlist/Makefile" OpenListTeam/OpenList
 # OpenList 同类隐患：GO_PKG 带大版本后缀（…/OpenList/v4），将来升 5.x 时同步。
